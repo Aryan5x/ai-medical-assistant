@@ -16,14 +16,18 @@ from controllers.chat_controller import (
 def render_auth_view():
     st.write("Sign in to save your chats and health records across visits.")
     mode = st.radio("Account", ["Log In", "Sign Up"], horizontal=True, label_visibility="collapsed")
-    with st.form("account", clear_on_submit=True):
+    with st.form("account"):
         username = st.text_input("Username or email", max_chars=254)
         hint = "At least 12 characters" if mode == "Sign Up" else ""
         password = st.text_input("Password", type="password", placeholder=hint)
+        if mode == "Sign Up":
+            confirm = st.text_input("Confirm password", type="password")
         submit = st.form_submit_button(mode, type="primary")
 
     if submit:
         try:
+            if mode == "Sign Up" and password != confirm:
+                raise ValueError("Passwords do not match.")
             db.init_db()
             authenticate = db.register if mode == "Sign Up" else db.login
             start_session(authenticate(username, password), username.strip())

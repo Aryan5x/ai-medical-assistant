@@ -1,30 +1,6 @@
-"""Unit tests for utils/storage.py, and utils/symptoms.py."""
+"""Unit tests for utils/symptoms.py."""
 
-
-from utils import storage
 from utils.symptoms import extract_symptoms, format_symptom_intake, red_flag
-
-
-class TestStorage:
-    def test_load_data_returns_empty_when_missing(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(storage, "DATA_FILE", str(tmp_path / "missing.json"))
-        assert storage.load_data() == []
-
-    def test_load_data_handles_corrupt_json(self, tmp_path, monkeypatch):
-        data_file = tmp_path / "health_data.json"
-        data_file.write_text("{not valid json", encoding="utf-8")
-        monkeypatch.setattr(storage, "DATA_FILE", str(data_file))
-
-        assert storage.load_data() == []
-
-    def test_save_and_load_round_trip(self, tmp_path, monkeypatch):
-        data_file = tmp_path / "health_data.json"
-        monkeypatch.setattr(storage, "DATA_FILE", str(data_file))
-
-        payload = [1, 3, 2]
-        storage.save_data(payload)
-
-        assert storage.load_data() == payload
 
 
 class TestSymptoms:

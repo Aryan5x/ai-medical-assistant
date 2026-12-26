@@ -65,9 +65,10 @@ def _render_download_summary():
             f'{label} (.{ext})</a>'
         )
     st.iframe(
-        "<style>body{margin:0;color-scheme:light dark}a{font:16px sans-serif;color:CanvasText;"
-        "display:inline-block;padding:8px;border:1px solid #8888;border-radius:8px}</style>" + " ".join(links),
-        height=44, alt="Download chat summary",
+        "<style>body{margin:0;display:flex;flex-wrap:wrap;gap:6px;color-scheme:light dark}"
+        "a{font:16px sans-serif;color:CanvasText;min-width:0;overflow-wrap:anywhere;"
+        "padding:8px;border:1px solid #8888;border-radius:8px}</style>" + "".join(links),
+        height=84, alt="Download chat summary",
     )
 
 

@@ -21,12 +21,50 @@ def click(app, label):
     assert not app.exception
 
 
-def sign_in(app, name, mode="Log In"):
+def submit_account(app, name, mode="Log In", *, password="synthetic passphrase", confirm=None):
     app.radio[0].set_value(mode).run()
     app.text_input[0].set_value(name)
-    app.text_input[1].set_value("synthetic passphrase")
+    app.text_input[1].set_value(password)
+    if mode == "Sign Up":
+        app.text_input[2].set_value(password if confirm is None else confirm)
     click(app, mode)
-    assert app.chat_input
+
+
+@pytest.mark.parametrize("confirm", ["", "different passphrase"])
+def test_signup_mismatch_rejects_without_creating_account_and_allows_retry(app, confirm):
+    db.init_db()
+    submit_account(app, "Alice", "Sign Up", confirm=confirm)
+
+    assert any("Passwords do not match" in e.value for e in app.error)
+    assert db.get_user("alice") is None
+    assert "user_id" not in app.session_state
+    assert app.text_input[0].value == "Alice"
+
+    app.text_input[2].set_value("synthetic passphrase")
+    click(app, "Sign Up")
+    assert app.session_state["user_id"] == db.login("alice", "synthetic passphrase")
+    click(app, "Log Out")
+    assert [field.label for field in app.text_input] == ["Username or email", "Password"]
+    assert all(not field.value for field in app.text_input)
+
+
+def test_signup_short_password_preserves_username(app):
+    submit_account(app, "Alice", "Sign Up", password="short")
+
+    assert any("at least 12 characters" in e.value for e in app.error)
+    assert app.text_input[0].value == "Alice"
+    assert db.get_user("alice") is None
+
+
+def test_signup_duplicate_username_preserves_username(app):
+    db.init_db()
+    first = db.register("Alice", "synthetic passphrase")
+    submit_account(app, "Alice", "Sign Up", password="another passphrase")
+
+    assert any("already taken" in e.value for e in app.error)
+    assert app.text_input[0].value == "Alice"
+    assert db.login("alice", "synthetic passphrase") == first
+    assert "user_id" not in app.session_state
 
 
 def test_emergency_alert_persists_after_rerun(app):
@@ -53,7 +91,8 @@ def test_symptom_severity_slider_defaults_to_one_and_supports_one_to_ten(app):
 
 def test_logout_switch_export_and_clear(app):
     assert not app.chat_input and not app.sidebar.button
-    sign_in(app, "Alice", "Sign Up")
+    submit_account(app, "Alice", "Sign Up")
+    assert app.chat_input
     app.chat_input[0].set_value("Alice has a headache and fever").run()
     alice = app.session_state["user_id"]
     original = db.load(alice)
@@ -66,7 +105,8 @@ def test_logout_switch_export_and_clear(app):
     for key in ("user_id", "messages", "chat_sessions", "severity_trend", "report_text", "symptom_intake"):
         assert key not in app.session_state
 
-    sign_in(app, "Bob", "Sign Up")
+    submit_account(app, "Bob", "Sign Up")
+    assert app.chat_input
     assert app.sidebar.radio[0].key != page_key
     assert app.sidebar.radio[0].value == "Medical Assistant"
     assert app.session_state["severity_trend"] == [] and not app.get("iframe")
@@ -85,7 +125,8 @@ def test_logout_switch_export_and_clear(app):
     assert db.load(alice) == original
 
     click(app, "Log Out")
-    sign_in(app, "Alice")
+    submit_account(app, "Alice")
+    assert app.chat_input
     assert "Alice has a headache and fever" in [item.value for item in app.markdown]
     assert app.session_state["severity_trend"] == [2]
     click(app, "↺")
@@ -106,7 +147,8 @@ def test_guest_never_creates_storage(app):
 
 
 def test_stale_tab_does_not_restore_cleared_chats(app):
-    sign_in(app, "Alice", "Sign Up")
+    submit_account(app, "Alice", "Sign Up")
+    assert app.chat_input
     app.chat_input[0].set_value("Old question").run()
     db.clear(app.session_state["user_id"], app.session_state["version"])
     app.run()
