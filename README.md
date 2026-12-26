@@ -66,3 +66,10 @@ GEMINI_API_KEY=your_gemini_key
 ```bash
 python -m streamlit run app.py
 ```
+
+Sign up with a username or email and a password of at least 12 characters.
+Each account saves its own chats and health records in `data/medical_assistant.sqlite3`.
+Clear All Data keeps your account. Guest sessions stay in memory.
+
+Keep old `chat_sessions.json` and `health_data.json` files and backups private.
+They have no owner information, so the app leaves them untouched.

@@ -1,3 +1,6 @@
+from base64 import b64encode
+from io import BytesIO
+
 import matplotlib.pyplot as plt
 import streamlit as st
 
@@ -23,5 +26,8 @@ def render_dashboard_view():
     ax.set_xlabel("Consultation")
     ax.set_ylabel("Symptom Count")
     ax.grid(alpha=0.3)
-    st.pyplot(fig)
+    # Keep the chart in the page instead of serving it from a shared media URL.
+    image = BytesIO()
+    fig.savefig(image, format="png", bbox_inches="tight", dpi=150)
     plt.close(fig)
+    st.image("data:image/png;base64," + b64encode(image.getvalue()).decode(), width="stretch")

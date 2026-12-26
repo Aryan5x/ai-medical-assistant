@@ -1,10 +1,11 @@
 """Unit tests for chat-session persistence in utils/storage.py."""
 
 import json
+import sqlite3
 
 import pytest
 
-from utils import storage
+from utils import db, storage
 
 
 @pytest.fixture
@@ -520,22 +521,69 @@ class TestExports:
         assert exported["messages"] == session["messages"]
 
 
+@pytest.fixture
+def database(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    db.init_db()
+
+
+def test_accounts(database):
+    password = "synthetic passphrase"
+    alice = db.register(" Alice ", password)
+    db.register("bob@example.org", password)
+    assert db.login("ALICE", password) == alice
+    a, b = db.get_user("alice"), db.get_user("bob@example.org")
+    assert a["salt"] != b["salt"]
+    assert a["password_hash"] != b["password_hash"]
+    assert password.encode() not in db.DB_PATH.read_bytes()
+    for username, invalid in [("", password), ("new", "short"), ("Alice", password)]:
+        with pytest.raises(ValueError):
+            db.register(username, invalid)
+    for username in ["alice", "unknown"]:
+        with pytest.raises(ValueError, match="Incorrect"):
+            db.login(username, "wrong password")
+
+
+def test_foreign_chats_rollback_and_stale_writes(database):
+    alice, bob = [db.create_user(name, b"salt", b"hash") for name in ("a", "b")]
+    data, _, version = db.load(alice)
+    chat_id = storage.create_session(data)
+    storage.append_message(data, chat_id, {"role": "user", "content": "Private"})
+    version = db.save(alice, version, **data, severity=0)
+    empty, _, other_version = db.load(bob)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.save(bob, other_version, **data)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.save(bob, other_version, active_id=chat_id, sessions={})
+    assert db.load(bob) == (empty, [], other_version)
+    assert db.load(alice) == (data, [0], version)
+    with pytest.raises(db.StaleData):
+        db.clear(alice, version - 1)
+    db.clear(alice, version)
+    with pytest.raises(db.StaleData):
+        db.save(alice, version, **data)
+    assert db.load(alice) == (empty, [], version + 1)
+
+
 class TestChatUI:
     """End-to-end checks of the sidebar and chat wiring with Streamlit's AppTest."""
 
     @pytest.fixture
-    def app_env(self, chat_file, tmp_path, monkeypatch):
+    def app_env(self, tmp_path, database, monkeypatch):
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-        monkeypatch.setattr("llm.router.get_llm_response", lambda *args, **kwargs: "Test response")
-        monkeypatch.setattr(storage, "DATA_FILE", str(tmp_path / "health_data.json"))
-        return chat_file
+        monkeypatch.setattr("controllers.chat_controller.get_llm_response", lambda *args, **kwargs: "Test response")
+        self.user_id = db.register("tester", "test password")
+        return tmp_path / "chat_sessions.json"
 
     def _new_app(self):
         from pathlib import Path
         from streamlit.testing.v1 import AppTest
 
         app_path = Path(__file__).resolve().parents[1] / "app.py"
-        return AppTest.from_file(str(app_path)).run()
+        app = AppTest.from_file(str(app_path))
+        app.session_state["user_id"] = self.user_id
+        app.session_state["username"] = "tester"
+        return app.run()
 
     def test_chat_and_emergency_alert_survive_reload(self, app_env):
         app = self._new_app()
@@ -547,7 +595,7 @@ class TestChatUI:
         assert "I have chest pain" in texts
         assert "Test response" in texts
         assert any("EMERGENCY" in e.value for e in reloaded.error)
-        assert len(reloaded.get("download_button")) == 2
+        assert reloaded.get("iframe")[0].proto.srcdoc.count("download=") == 2
 
     def test_new_chat_switch_rename_and_delete(self, app_env):
         app = self._new_app()
@@ -558,34 +606,36 @@ class TestChatUI:
         assert "First question" not in [m.value for m in app.markdown]
 
         first_id = next(
-            sid for sid, s in storage.load_sessions()[0]["sessions"].items() if s["messages"]
+            sid for sid, s in db.load(self.user_id)[0]["sessions"].items() if s["messages"]
         )
         app.sidebar.selectbox[0].set_value(first_id).run()
         assert "First question" in [m.value for m in app.markdown]
 
-        data, _ = storage.load_sessions()
+        data, _, _ = db.load(self.user_id)
         assert data["active_id"] == first_id
 
         app.text_input(key=f"rename_{first_id}").set_value("Renamed chat")
         app.button(key=f"rename_save_{first_id}").click().run()
-        assert storage.load_sessions()[0]["sessions"][first_id]["title"] == "Renamed chat"
+        assert db.load(self.user_id)[0]["sessions"][first_id]["title"] == "Renamed chat"
 
         app.button(key="delete_chat").click().run()
         next(b for b in app.button if b.label == "Yes, Delete Chat").click().run()
 
-        data, _ = storage.load_sessions()
+        data, _, _ = db.load(self.user_id)
         assert first_id not in data["sessions"]
         assert len(data["sessions"]) == 1
         assert "First question" not in [m.value for m in app.markdown]
 
-    def test_corrupted_file_shows_warning(self, app_env):
-        app_env.write_text("{broken", encoding="utf-8")
-
+    def test_legacy_files_are_not_imported(self, app_env):
+        old = '{"active_id": "old", "sessions": {"old": {"title": "Private", "messages": []}}}'
+        app_env.write_text(old)
+        trend = app_env.with_name("health_data.json")
+        trend.write_text("[7]")
         app = self._new_app()
-
         assert not app.exception
-        assert any("could not be read" in w.value for w in app.warning)
-        assert app_env.with_name("chat_sessions.json.bak").exists()
+        assert "old" not in app.session_state["chat_sessions"]["sessions"]
+        assert app.session_state["severity_trend"] == []
+        assert app_env.read_text() == old and trend.read_text() == "[7]"
 
     def test_clear_all_data_removes_saved_chats(self, app_env):
         app = self._new_app()
@@ -595,7 +645,7 @@ class TestChatUI:
         next(b for b in app.sidebar.button if "Clear All Data" in b.label).click().run()
         next(b for b in app.button if b.label == "Yes, Delete Everything").click().run()
 
-        assert not app_env.with_name("chat_sessions.json.bak").exists()
+        assert app_env.with_name("chat_sessions.json.bak").read_text() == "old"
         assert "Private question" not in [m.value for m in app.markdown]
         reloaded = self._new_app()
         assert "Private question" not in [m.value for m in reloaded.markdown]

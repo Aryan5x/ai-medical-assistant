@@ -7,3 +7,8 @@ health_data.json
 chat_sessions.json
 chat_sessions.json.bak
 chat_sessions.json.tmp
+*.db
+*.sqlite3
+*-wal
+*-shm
+*-journal

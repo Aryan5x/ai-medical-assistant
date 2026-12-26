@@ -1,9 +1,5 @@
 """Focused tests for chat-session transitions and symptom-intake prompts."""
 
-import importlib
-import sys
-import types
-
 import pytest
 
 
@@ -22,19 +18,10 @@ class _SessionState(dict):
 
 @pytest.fixture
 def controller(monkeypatch):
-    """Load the controller with a fake LLM router, avoiding provider imports."""
-    fake_llm = types.ModuleType("llm")
-    fake_router = types.ModuleType("llm.router")
-    fake_router.get_llm_response = lambda *args, **kwargs: "Test response"
-    fake_llm.router = fake_router
-    monkeypatch.setitem(sys.modules, "llm", fake_llm)
-    monkeypatch.setitem(sys.modules, "llm.router", fake_router)
+    from controllers import chat_controller
 
-    sys.modules.pop("controllers.chat_controller", None)
-    loaded = importlib.import_module("controllers.chat_controller")
-    monkeypatch.setattr(loaded, "save_sessions", lambda data: None)
-    monkeypatch.setattr(loaded, "save_data", lambda data: None)
-    return loaded
+    monkeypatch.setattr(chat_controller, "get_llm_response", lambda *args, **kwargs: "Test response")
+    return chat_controller
 
 
 def _session(title, message):
@@ -48,6 +35,7 @@ def _session(title, message):
 
 def _state(active_id="one"):
     return _SessionState(
+        user_id=None,
         chat_sessions={
             "active_id": active_id,
             "sessions": {
@@ -65,11 +53,24 @@ def test_switch_chat_clears_symptom_intake(controller, monkeypatch):
     state = _state()
     monkeypatch.setattr(controller.st, "session_state", state)
 
+    previous = state.messages
     controller.switch_chat("two")
-
+    controller.handle_stream_complete("Old", "Late reply", origin=previous)
+    assert len(state.messages) == 1
     assert state.symptom_intake == {}
     assert state.chat_sessions["active_id"] == "two"
     assert state.messages[0]["content"] == "Message two"
+
+
+def test_foreign_chat_id_is_rejected(controller, monkeypatch):
+    state = _state()
+    monkeypatch.setattr(controller.st, "session_state", state)
+    for action in (controller.switch_chat, controller.delete_chat):
+        with pytest.raises(KeyError):
+            action("foreign")
+    with pytest.raises(KeyError):
+        controller.rename_chat("foreign", "changed")
+    assert state.chat_sessions == _state().chat_sessions
 
 
 def test_delete_active_chat_clears_symptom_intake(controller, monkeypatch):
@@ -95,7 +96,6 @@ def test_delete_non_active_chat_preserves_symptom_intake(controller, monkeypatch
 
 def test_normal_message_and_retry_keep_same_chat_symptom_context(controller, monkeypatch):
     state = _state()
-    state.messages = [{"role": "user", "content": "Earlier message"}]
     monkeypatch.setattr(controller.st, "session_state", state)
     prompts = []
 
@@ -106,8 +106,12 @@ def test_normal_message_and_retry_keep_same_chat_symptom_context(controller, mon
     monkeypatch.setattr(controller, "get_llm_response", fake_llm)
 
     controller.handle_user_message("New message")
-    state.messages.append({"role": "assistant", "content": "Old response"})
+    before = list(state.messages)
     controller.handle_retry()
+    assert state.messages == before  # Keep the old answer while waiting for a new one.
+    controller.handle_stream_complete("New message", "Replacement", is_retry=True)
+    assert state.messages[-1]["content"] == "Replacement"
+    assert len(state.severity_trend) == 1
 
     assert len(prompts) == 2
     assert all("Primary symptom: headache" in prompt for prompt in prompts)

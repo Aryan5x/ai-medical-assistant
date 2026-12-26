@@ -1,3 +1,7 @@
+from base64 import b64encode
+from io import BytesIO
+from html import escape
+
 import streamlit as st
 from PIL import Image
 from controllers.chat_controller import handle_retry, handle_user_message, handle_stream_complete, get_active_chat
@@ -50,30 +54,28 @@ def _render_streaming_answer(response) -> str:
 def _render_download_summary():
     """Offer the active conversation as Markdown or JSON."""
     _, session = get_active_chat()
-    file_stem = f"chat-summary-{session['created_at'][:10]}"
+    # Keep private downloads in this page instead of creating shared server media URLs.
+    date = escape(session["created_at"][:10])
     st.markdown("**📥 Download Summary**")
-    md_col, json_col, _ = st.columns([0.3, 0.3, 0.4])
-    with md_col:
-        st.download_button(
-            "Markdown (.md)",
-            data=export_markdown(session),
-            file_name=f"{file_stem}.md",
-            mime="text/markdown",
+    links = []
+    for label, ext, export in [("Markdown", "md", export_markdown), ("JSON", "json", export_json)]:
+        encoded = b64encode(export(session).encode()).decode()
+        links.append(
+            f'<a download="chat-summary-{date}.{ext}" href="data:application/octet-stream;base64,{encoded}">'
+            f'{label} (.{ext})</a>'
         )
-    with json_col:
-        st.download_button(
-            "JSON (.json)",
-            data=export_json(session),
-            file_name=f"{file_stem}.json",
-            mime="application/json",
-        )
+    st.iframe(
+        "<style>body{margin:0;color-scheme:light dark}a{font:16px sans-serif;color:CanvasText;"
+        "display:inline-block;padding:8px;border:1px solid #8888;border-radius:8px}</style>" + " ".join(links),
+        height=44, alt="Download chat summary",
+    )
 
 
 def _render_symptom_intake():
     """Render the optional structured symptom intake form."""
     with st.expander("Optional symptom intake", expanded=False):
         st.caption("Add context for more relevant responses. You can also chat normally without completing this form.")
-        with st.form("symptom_intake_form"):
+        with st.form(f"intake_{st.session_state.widget_scope}"):
             primary_symptom = st.text_input("Primary symptom")
             duration = st.text_input("Symptom duration", placeholder="e.g. 2 days")
             severity = st.slider(
@@ -114,10 +116,6 @@ def render_chat_view():
 
     _render_symptom_intake()
 
-    storage_warning = st.session_state.pop("chat_storage_warning", None)
-    if storage_warning:
-        st.warning(storage_warning)
-
     # Show chat history
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
@@ -142,69 +140,41 @@ def render_chat_view():
             uploaded_image = st.file_uploader(
                 "Upload image",
                 type=["jpg", "jpeg", "png"],
+                key=f"image_{st.session_state.widget_scope}",
                 label_visibility="collapsed"
             )
             if uploaded_image:
                 image_data = Image.open(uploaded_image)
-                st.image(image_data, width=200)
+                preview = image_data.copy()
+                preview.thumbnail((400, 400))
+                buffer = BytesIO()
+                preview.convert("RGBA").save(buffer, format="PNG")
+                st.image("data:image/png;base64," + b64encode(buffer.getvalue()).decode(), width=200)
 
-    retry = False
+    messages = st.session_state.messages
     with col2:
-        if st.session_state.messages and st.button("↺"):
-            retry = True
+        retry = bool(messages) and st.button("↺")
 
+    prompt = st.chat_input("Describe your symptoms...", key=f"chat_{st.session_state.widget_scope}")
     if retry:
+        prompt = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         generator = handle_retry(image_data, stream=True)
-        try:
-            answer = _render_streaming_answer(generator)
-        except StreamInterruptedError as exc:
-            st.error(STREAM_INTERRUPTED_MESSAGE)
-            if exc.partial_text:
-                st.caption(
-                    "Partially streamed content before interruption:"
-                )
-                st.markdown(exc.partial_text)
-            answer = exc.partial_text
-        except StreamError as exc:
-            if str(exc) == AUTH_ERROR_RESPONSE:
-                st.error(STREAM_AUTH_ERROR_MESSAGE)
-            else:
-                st.error(STREAM_ERROR_MESSAGE)
-            answer = ""
-        else:
-            # Retry: the user message is already the last user message in history.
-            user_prompt = next(
-                (m["content"] for m in reversed(st.session_state.messages)
-                 if m["role"] == "user"),
-                "",
-            )
-            answer = handle_stream_complete(
-                user_prompt, answer, is_retry=True
-            )
-        st.rerun()
-
-    if prompt := st.chat_input("Describe your symptoms..."):
+    elif prompt:
         with st.chat_message("user"):
             st.markdown(prompt)
-
         generator = handle_user_message(prompt, image_data, stream=True)
-        try:
-            answer = _render_streaming_answer(generator)
-        except StreamInterruptedError as exc:
-            st.error(STREAM_INTERRUPTED_MESSAGE)
-            if exc.partial_text:
-                st.caption(
-                    "Partially streamed content before interruption:"
-                )
-                st.markdown(exc.partial_text)
-            answer = exc.partial_text
-        except StreamError as exc:
-            if str(exc) == AUTH_ERROR_RESPONSE:
-                st.error(STREAM_AUTH_ERROR_MESSAGE)
-            else:
-                st.error(STREAM_ERROR_MESSAGE)
-            answer = ""
-        else:
-            answer = handle_stream_complete(prompt, answer)
+    else:
+        return
 
-        st.rerun()
+    try:
+        answer = _render_streaming_answer(generator)
+    except StreamInterruptedError as exc:
+        st.error(STREAM_INTERRUPTED_MESSAGE)
+        if exc.partial_text:
+            st.caption("Partially streamed content before interruption:")
+            st.markdown(exc.partial_text)
+    except StreamError as exc:
+        st.error(STREAM_AUTH_ERROR_MESSAGE if str(exc) == AUTH_ERROR_RESPONSE else STREAM_ERROR_MESSAGE)
+    else:
+        handle_stream_complete(prompt, answer, is_retry=retry, origin=messages)
+    st.rerun()
