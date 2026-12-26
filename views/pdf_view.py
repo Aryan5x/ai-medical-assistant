@@ -53,7 +53,7 @@ def render_pdf_view():
 
     init_pdf_state()
 
-    uploaded_file = st.file_uploader("Upload PDF report", type="pdf")
+    uploaded_file = st.file_uploader("Upload PDF report", type="pdf", key=f"report_{st.session_state.widget_scope}")
 
     if uploaded_file:
         try:
@@ -102,8 +102,9 @@ def render_pdf_view():
                 with st.chat_message(msg["role"]):
                     st.markdown(msg["content"])
 
+            question_key = f"question_{st.session_state.widget_scope}"
             if st.session_state.report_messages:
-                if q := st.chat_input("Ask a follow-up question..."):
+                if q := st.chat_input("Ask a follow-up question...", key=question_key):
                     try:
                         ans = ask_pdf_followup(q, stream=True)
                         answer = _render_streaming_answer(ans)
@@ -127,7 +128,7 @@ def render_pdf_view():
                             {"role": "assistant", "content": answer}
                         )
                 st.rerun()
-            elif q := st.chat_input("Ask a follow-up question..."):
+            elif q := st.chat_input("Ask a follow-up question...", key=question_key):
                 ask_pdf_followup(q, stream=True)
                 st.rerun()
     else:

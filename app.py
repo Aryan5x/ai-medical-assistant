@@ -5,7 +5,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from controllers.app_controller import init_app_state
-from views.sidebar import render_sidebar
+from views.sidebar import render_auth_view, render_sidebar
 
 # ---------- LOAD ENV ----------
 load_dotenv()
@@ -35,9 +35,6 @@ st.set_page_config(
     layout="centered"
 )
 
-# ---------- INITIALIZE APPLICATION ----------
-init_app_state()
-
 # ---------- HERO HEADER ----------
 st.markdown(
     """
@@ -50,6 +47,14 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+if notice := st.session_state.pop("notice", None):
+    st.warning(notice)
+if "user_id" not in st.session_state:
+    render_auth_view()
+    st.stop()
+
+init_app_state()
 
 # ---------- SIDEBAR ----------
 page = render_sidebar()

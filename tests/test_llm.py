@@ -708,6 +708,12 @@ class TestAuthErrorDetection:
 class TestStreamPersistence:
     """Tests that symptom extraction and persistence run after successful streaming."""
 
+    @staticmethod
+    def active_chat():
+        messages = []
+        data = {"active_id": "one", "sessions": {"one": {"messages": messages}}}
+        return SimpleNamespace(messages=messages, severity_trend=[], chat_sessions=data)
+
     def test_successful_stream_triggers_symptom_and_persistence(self, monkeypatch):
         """After a stream completes, symptom extraction and save_data run exactly once."""
         extraction_count = 0
@@ -726,10 +732,9 @@ class TestStreamPersistence:
         monkeypatch.setattr("controllers.chat_controller.save_data", fake_save)
 
         from controllers.chat_controller import handle_stream_complete
-        from types import SimpleNamespace
 
         # Use SimpleNamespace so attribute access works like st.session_state.
-        fake_state = SimpleNamespace(messages=[], severity_trend=[])
+        fake_state = self.active_chat()
         monkeypatch.setattr(st, "session_state", fake_state)
 
         answer = handle_stream_complete(
@@ -784,15 +789,15 @@ class TestStreamPersistence:
 
         def fake_save(data):
             nonlocal save_count
-            save_count += 1
+            if data is not None:  # Only a new severity entry counts as a visit.
+                save_count += 1
 
         monkeypatch.setattr("controllers.chat_controller.extract_symptoms", fake_extract)
         monkeypatch.setattr("controllers.chat_controller.save_data", fake_save)
 
         from controllers.chat_controller import handle_stream_complete
-        from types import SimpleNamespace
 
-        fake_state = SimpleNamespace(messages=[], severity_trend=[])
+        fake_state = self.active_chat()
         monkeypatch.setattr(st, "session_state", fake_state)
 
         # First-time completion processes the prompt once.
@@ -809,9 +814,7 @@ class TestStreamPersistence:
         assert save_count == 1  # no re-save
         assert fake_state.severity_trend == [1]  # not incremented again
 
-        # Assistant message was replaced/appended once more (retry), but the
-        # original was popped by handle_retry, so history stays consistent.
-        assert len(fake_state.messages) == 2
+        assert fake_state.messages == [{"role": "assistant", "content": "Retried answer"}]
 
     def test_interrupted_stream_not_saved_or_processed(self, monkeypatch):
         """An interrupted stream must not append a completed assistant message
