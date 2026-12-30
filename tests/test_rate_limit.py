@@ -316,8 +316,7 @@ def test_pdf_explain_blocked_by_chat_requests(new_app, llm):
 
 
 def test_pdf_followup_blocked_then_chat_blocked(new_app, llm, monkeypatch):
-    # The PDF page calls st.rerun() on every run once a report is explained, which
-    # never settles under AppTest. Record reruns instead of performing them.
+    # Record reruns instead of performing them, to check that a blocked question causes none.
     reruns = []
     monkeypatch.setattr("streamlit.rerun", lambda *args, **kwargs: reruns.append(1))
     app = new_app()
