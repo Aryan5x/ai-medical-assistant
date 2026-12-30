@@ -1,6 +1,6 @@
 import streamlit as st
 from utils.symptoms import red_flag, extract_symptoms
-from controllers.app_controller import save_data
+from controllers.app_controller import enforce_rate_limit, save_data
 from utils.storage import (
     create_session,
     get_active_session,
@@ -71,7 +71,11 @@ def delete_chat(session_id):
 
 
 def handle_retry(image_data=None, stream=False):
-    """Keep the old answer until its replacement succeeds."""
+    """Keep the old answer until its replacement succeeds.
+
+    Raises RateLimitExceeded before anything is dispatched.
+    """
+    enforce_rate_limit()
     messages = st.session_state.messages
     if messages and messages[-1]["role"] == "assistant":
         messages = messages[:-1]
@@ -92,7 +96,10 @@ def handle_user_message(prompt, image_data=None, symptom_intake=None, stream=Fal
     extraction once the stream completes. Symptom extraction, trend tracking and
     saving happen only for the completed (non-stream) path so partial streamed
     content is never counted as finished.
+
+    Raises RateLimitExceeded before the message is saved or dispatched.
     """
+    enforce_rate_limit()
     # Main previously exposed ``stream`` as the third positional argument,
     # while the symptom-intake feature used that position for its dictionary.
     # Accept the former form as well as the merged keyword-based calls.

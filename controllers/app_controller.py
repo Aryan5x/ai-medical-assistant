@@ -2,14 +2,30 @@ import sqlite3
 from uuid import uuid4
 
 import streamlit as st
+from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 from utils import db, storage
+from utils.rate_limit import RateLimitExceeded, get_limiter
 
 
 def start_session(user_id, username):
     st.session_state.clear()
     st.session_state.user_id = user_id  # None means the visitor explicitly chose guest mode.
     st.session_state.username = username
+
+
+def enforce_rate_limit():
+    """Count one LLM-backed user action, or raise RateLimitExceeded if none are left."""
+    user_id = st.session_state.get("user_id")
+    if user_id is not None:
+        key = f"user:{user_id}"
+    else:
+        # Unlike anything in session_state, this id survives logout and Clear All Data.
+        ctx = get_script_run_ctx(suppress_warning=True)
+        key = f"session:{ctx.session_id if ctx else None}"
+    allowed, retry_after = get_limiter().check(key)
+    if not allowed:
+        raise RateLimitExceeded(retry_after)
 
 
 def _guard_storage(action):

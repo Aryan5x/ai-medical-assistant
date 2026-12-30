@@ -2,6 +2,7 @@ import streamlit as st
 from PIL import Image
 from controllers.pdf_controller import init_pdf_state, reset_pdf_state, store_report_context, extract_pdf_text, explain_report, ask_pdf_followup
 from utils.pdf_validation import MAX_REPORT_CHARS, PdfValidationError
+from utils.rate_limit import RateLimitExceeded
 from llm.gemini_llm import StreamError, StreamInterruptedError, ERROR_RESPONSE, AUTH_ERROR_RESPONSE
 
 STREAM_ERROR_MESSAGE = (
@@ -81,6 +82,9 @@ def render_pdf_view():
                         st.session_state.report_messages.append(
                             {"role": "assistant", "content": answer}
                         )
+                    except RateLimitExceeded as exc:
+                        st.warning(f"⏳ {exc}")
+                        return  # A rerun would erase the warning.
                     except StreamInterruptedError as exc:
                         st.error(STREAM_INTERRUPTED_MESSAGE)
                         if exc.partial_text:
@@ -108,6 +112,11 @@ def render_pdf_view():
                     try:
                         ans = ask_pdf_followup(q, stream=True)
                         answer = _render_streaming_answer(ans)
+                    except RateLimitExceeded as exc:
+                        st.warning(f"⏳ {exc}")
+                        st.caption("Your question was not sent. Copy it to try again:")
+                        st.code(q, language=None, wrap_lines=True)
+                        return  # A rerun would erase the warning.
                     except StreamInterruptedError as exc:
                         st.error(STREAM_INTERRUPTED_MESSAGE)
                         if exc.partial_text:

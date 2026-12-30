@@ -5,7 +5,9 @@ from html import escape
 import streamlit as st
 from PIL import Image
 from controllers.chat_controller import handle_retry, handle_user_message, handle_stream_complete, get_active_chat
+from utils.rate_limit import RateLimitExceeded
 from utils.storage import export_markdown, export_json
+from utils.symptoms import red_flag
 from llm.gemini_llm import StreamError, StreamInterruptedError, ERROR_RESPONSE, AUTH_ERROR_RESPONSE
 
 STREAM_ERROR_MESSAGE = (
@@ -49,6 +51,13 @@ def _render_streaming_answer(response) -> str:
     with st.chat_message("assistant"):
         full_text = st.write_stream(_wrap_stream(response))
     return full_text or ""
+
+
+def _render_emergency_alert(red_flags):
+    st.error(
+        f"🚨 **EMERGENCY:** Detected: {', '.join(red_flags)}. "
+        "Call your local emergency services now; don't wait for this chat."
+    )
 
 
 def _render_download_summary():
@@ -124,11 +133,7 @@ def render_chat_view():
             st.markdown(msg["content"])
             # If red_flags exist, display a separate emergency alert
             if msg.get("red_flags"):
-                red_flags_str = ", ".join(msg["red_flags"])
-                st.error(
-                    f"🚨 **EMERGENCY:** Detected: {red_flags_str}. "
-                    "Call your local emergency services now; don't wait for this chat."
-                )
+                _render_emergency_alert(msg["red_flags"])
 
     if st.session_state.messages:
         _render_download_summary()
@@ -159,11 +164,24 @@ def render_chat_view():
     prompt = st.chat_input("Describe your symptoms...", key=f"chat_{st.session_state.widget_scope}")
     if retry:
         prompt = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-        generator = handle_retry(image_data, stream=True)
+        try:
+            generator = handle_retry(image_data, stream=True)
+        except RateLimitExceeded as exc:
+            st.warning(f"⏳ {exc}")
+            return  # A rerun would erase the warning.
     elif prompt:
         with st.chat_message("user"):
             st.markdown(prompt)
-        generator = handle_user_message(prompt, image_data, stream=True)
+        try:
+            generator = handle_user_message(prompt, image_data, stream=True)
+        except RateLimitExceeded as exc:
+            # The message is not saved, so its emergency alert must be shown here.
+            if flags := red_flag(prompt):
+                _render_emergency_alert(flags)
+            st.warning(f"⏳ {exc}")
+            st.caption("Your message was not sent. Copy it to try again:")
+            st.code(prompt, language=None, wrap_lines=True)
+            return  # A rerun would erase the warning.
     else:
         return
 

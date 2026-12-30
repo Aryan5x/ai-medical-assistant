@@ -1,6 +1,7 @@
 """PDF controller for the Medical Report Explainer."""
 
 import streamlit as st
+from controllers.app_controller import enforce_rate_limit
 from prompts.pdf_prompt import PDF_PROMPT
 from prompts.pdf_chat_prompt import build_pdf_chat_prompt
 from llm.router import get_llm_response
@@ -41,7 +42,9 @@ def explain_report(report_text: str, stream=False):
     the full response string.
 
     Existing behaviour is preserved when ``stream=False`` (default).
+    Raises RateLimitExceeded before anything is dispatched.
     """
+    enforce_rate_limit()
     history = [{"role": "user", "content": report_text}]
     explanation = get_llm_response(PDF_PROMPT, history, stream=stream)
     if stream:
@@ -59,7 +62,9 @@ def ask_pdf_followup(question: str, stream=False):
     the full response string.
 
     Existing behaviour is preserved when ``stream=False`` (default).
+    Raises RateLimitExceeded before the question is stored or dispatched.
     """
+    enforce_rate_limit()
     st.session_state.report_messages.append(
         {"role": "user", "content": question}
     )
