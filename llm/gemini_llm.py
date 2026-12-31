@@ -11,8 +11,11 @@ import time
 from google import genai
 from google.genai import types
 
+from utils.image_validation import to_clean_rgb
+
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+JPEG_QUALITY = 90  # Pillow's default of 75 can blur detail that matters in a medical photo.
 ERROR_RESPONSE = "An error occurred while generating the response."
 EMPTY_RESPONSE = "I couldn't generate a proper response. Please try rephrasing."
 AUTH_ERROR_RESPONSE = "API_KEY_ERROR"
@@ -58,10 +61,11 @@ def _get_api_key() -> str:
 
 
 def _image_part(image) -> types.Part:
-    """Convert a PIL Image into an inline image Part for the google-genai SDK."""
-    fmt = "JPEG" if getattr(image, "format", None) == "JPEG" else "PNG"
+    """Convert a PIL Image of any mode into an inline image Part without metadata."""
+    image = to_clean_rgb(image)
+    fmt = image.format
     buffer = io.BytesIO()
-    image.save(buffer, format=fmt)
+    image.save(buffer, format=fmt, **({"quality": JPEG_QUALITY} if fmt == "JPEG" else {}))
     return types.Part.from_bytes(
         data=buffer.getvalue(),
         mime_type=f"image/{fmt.lower()}",

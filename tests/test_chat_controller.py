@@ -94,6 +94,24 @@ def test_delete_non_active_chat_preserves_symptom_intake(controller, monkeypatch
     assert state.chat_sessions["active_id"] == "one"
 
 
+@pytest.mark.parametrize("action, args, kept", [
+    ("new_chat", (), False),
+    ("switch_chat", ("two",), False),
+    ("delete_chat", ("one",), False),
+    ("switch_chat", ("one",), True),
+    ("delete_chat", ("two",), True),
+])
+def test_chat_image_is_kept_only_while_the_chat_stays_active(controller, monkeypatch, action, args, kept):
+    state = _state()
+    state.update(chat_image=("file", "image"), image_uploader_version=3)
+    monkeypatch.setattr(controller.st, "session_state", state)
+
+    getattr(controller, action)(*args)
+
+    assert ("chat_image" in state) == kept
+    assert state.image_uploader_version == (3 if kept else 4)
+
+
 def test_normal_message_and_retry_keep_same_chat_symptom_context(controller, monkeypatch):
     state = _state()
     monkeypatch.setattr(controller.st, "session_state", state)
