@@ -209,6 +209,7 @@ class TestChatView:
     @pytest.fixture
     def app(self, tmp_path, monkeypatch, llm_images):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=10).run()
         next(b for b in app.button if "Guest" in b.label).click().run()
         return app
