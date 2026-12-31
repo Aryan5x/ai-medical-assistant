@@ -42,6 +42,12 @@ def sent_image(image):
     return data, Image.open(BytesIO(data.data))
 
 
+def swapped_profile():
+    """An sRGB profile with its red and green primaries swapped, so red pixels mean sRGB green."""
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    return icc.replace(b"rXYZ", b"temp", 1).replace(b"gXYZ", b"rXYZ", 1).replace(b"temp", b"gXYZ", 1)
+
+
 def assert_close(pixel, expected, tolerance=6):
     assert all(abs(a - b) <= tolerance for a, b in zip(pixel, expected, strict=True)), pixel
 
@@ -191,6 +197,45 @@ class TestSentBytes:
         assert_close(clean.getpixel((0, 0)), (64, 64, 64))
 
 
+class TestColorProfiles:
+    @pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+    def test_colors_are_converted_to_srgb(self, fmt):
+        clean = process_image_upload(encode(Image.new("RGB", (8, 8), RED), fmt, icc_profile=swapped_profile()))
+
+        assert (clean.mode, clean.format, clean.info) == ("RGB", fmt, {})
+        assert_close(clean.getpixel((0, 0)), GREEN)
+
+    @pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+    @pytest.mark.parametrize("mode, color, profile", [
+        ("RGB", (200, 100, 50), b"not a profile"),
+        ("RGB", (200, 100, 50), swapped_profile()[:200]),
+        ("L", 90, swapped_profile()),
+    ], ids=["garbage", "truncated", "wrong-mode"])
+    def test_unusable_profile_leaves_pixels_unchanged(self, fmt, mode, color, profile):
+        source = Image.new(mode, (8, 8), color)
+        data = encode(source, fmt, icc_profile=profile)
+        assert Image.open(BytesIO(data)).info["icc_profile"] == profile
+
+        clean = process_image_upload(data)
+
+        assert (clean.mode, clean.format, clean.info) == ("RGB", fmt, {})
+        assert clean.tobytes() == process_image_upload(encode(source, fmt)).tobytes()
+
+    @pytest.mark.parametrize("image, options, expected", [
+        (Image.new("RGBA", (4, 4), RED + (255,)), {}, GREEN),
+        (Image.new("RGBA", (4, 4), RED + (128,)), {}, (127, 255, 127)),
+        (Image.new("RGBA", (4, 4), RED + (0,)), {}, WHITE),
+        (Image.new("RGB", (4, 4), RED), {"transparency": RED}, WHITE),
+        (Image.new("RGB", (4, 4), RED).quantize(), {}, GREEN),
+        (Image.new("RGB", (4, 4), RED).quantize(), {"transparency": bytes([128])}, (127, 255, 127)),
+    ], ids=["RGBA-opaque", "RGBA-half", "RGBA-clear", "RGB-key", "P", "P-half"])
+    def test_transparent_and_palette_images_are_converted(self, image, options, expected):
+        clean = process_image_upload(encode(image, "PNG", icc_profile=swapped_profile(), **options))
+
+        assert (clean.mode, clean.info) == ("RGB", {})
+        assert_close(clean.getpixel((0, 0)), expected)
+
+
 class TestChatView:
     BAD = ("photo.png", b"not an image", "image/png")
 
@@ -284,3 +329,25 @@ class TestChatView:
 
         app.file_uploader[0].set_value(None).run()
         assert "chat_image" not in app.session_state
+
+    @pytest.mark.parametrize("action", ["new", "switch", "delete"])
+    def test_image_does_not_follow_the_user_to_another_chat(self, app, llm_images, action):
+        app.chat_input[0].set_value("First question").run()
+        first_id = app.session_state["chat_sessions"]["active_id"]
+        app.sidebar.button[0].click().run()  # ➕ New Chat
+        app.chat_input[0].set_value("Second question").run()
+        self.upload(app, "PNG").run()
+        assert app.file_uploader[0].value and "chat_image" in app.session_state
+
+        if action == "new":
+            app.sidebar.button[0].click().run()
+        elif action == "switch":
+            app.sidebar.selectbox[0].set_value(first_id).run()
+        else:
+            app.button(key="delete_chat").click().run()
+            next(b for b in app.button if b.label == "Yes, Delete Chat").click().run()
+
+        assert not app.exception
+        assert not app.file_uploader[0].value and "chat_image" not in app.session_state
+        app.chat_input[0].set_value("I have a cough").run()
+        assert llm_images[-1] is None

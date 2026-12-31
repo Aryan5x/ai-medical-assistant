@@ -40,18 +40,26 @@ def get_active_chat() -> tuple:
     return data["active_id"], session
 
 
+def _clear_chat_image():
+    """Detach the uploaded image. A new version gives the uploader a new, empty widget."""
+    st.session_state.pop("chat_image", None)
+    st.session_state.image_uploader_version = st.session_state.get("image_uploader_version", 0) + 1
+
+
 def new_chat():
     """Reuse the current chat if it is still empty."""
     if get_active_chat()[1]["messages"]:
         create_session(st.session_state.chat_sessions)
         save_data()
     st.session_state.symptom_intake = {}
+    _clear_chat_image()
 
 
 def switch_chat(session_id):
     if session_id != get_active_chat()[0]:
         set_active_session(st.session_state.chat_sessions, session_id)
         st.session_state.symptom_intake = {}
+        _clear_chat_image()
         save_data()
 
 
@@ -66,6 +74,7 @@ def delete_chat(session_id):
         raise KeyError(session_id)
     if session_id == data["active_id"]:
         st.session_state.symptom_intake = {}
+        _clear_chat_image()
     delete_session(data, session_id)
     save_data(deleted_id=session_id)
 

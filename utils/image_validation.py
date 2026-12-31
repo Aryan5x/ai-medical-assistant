@@ -6,7 +6,7 @@ ImageValidationError with a message that is safe to show to the user.
 
 from io import BytesIO
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
 ALLOWED_FORMATS = ("JPEG", "PNG")
 # Some phones save JPEGs with extra frames. Pillow's JPEG opener reports those as MPO.
@@ -25,18 +25,43 @@ def _open(data: bytes) -> Image.Image:
     return Image.open(BytesIO(data), formats=ALLOWED_FORMATS)
 
 
+def _to_srgb(image: Image.Image, icc_profile: bytes) -> Image.Image:
+    """Return the image in sRGB with its alpha kept, or as it is if the profile is unusable."""
+    # ImageCms can't convert palette images, and the profile must match gray, CMYK or RGB pixels.
+    gray = image.mode in ("1", "L", "LA")
+    alpha = None
+    pixels = image
+    if image.has_transparency_data:
+        pixels = image.convert("LA" if gray else "RGBA")
+        alpha = pixels.getchannel("A")
+    pixels = pixels.convert("L" if gray else "CMYK" if image.mode == "CMYK" else "RGB")
+    try:
+        converted = ImageCms.profileToProfile(
+            pixels, BytesIO(icc_profile), ImageCms.createProfile("sRGB"), outputMode="RGB"
+        )
+    except ImageCms.PyCMSError:
+        return image
+    if alpha is not None:
+        converted.putalpha(alpha)
+    return converted
+
+
 def to_clean_rgb(image: Image.Image) -> Image.Image:
-    """Return the upright pixels of any image as a new RGB image without metadata.
+    """Return the upright sRGB pixels of any image as a new RGB image without metadata.
 
     ``format`` is set to "JPEG" or "PNG" so the image can be sent as its source type.
     """
     source_format = "JPEG" if image.format in JPEG_FORMATS else "PNG"
+    icc_profile = image.info.get("icc_profile")
     image = ImageOps.exif_transpose(image)
 
     if image.mode == "I" or image.mode.startswith("I;16"):
         # Plain conversion clips 16-bit values to white instead of scaling them.
         image = image.convert("I").point(lambda value: value * (1 / 256)).convert("L")
         image.info.pop("transparency", None)  # Refers to a 16-bit value.
+
+    if icc_profile:
+        image = _to_srgb(image, icc_profile)
 
     clean = Image.new("RGB", image.size, "white")
     if image.has_transparency_data:
