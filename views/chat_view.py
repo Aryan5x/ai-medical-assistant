@@ -3,8 +3,8 @@ from io import BytesIO
 from html import escape
 
 import streamlit as st
-from PIL import Image
 from controllers.chat_controller import handle_retry, handle_user_message, handle_stream_complete, get_active_chat
+from utils.image_validation import ImageValidationError, process_image_upload
 from utils.rate_limit import RateLimitExceeded
 from utils.storage import export_markdown, export_json
 from utils.symptoms import red_flag
@@ -79,6 +79,31 @@ def _render_emergency_alert(red_flags):
         f"🚨 **EMERGENCY:** Detected: {', '.join(red_flags)}. "
         "Call your local emergency services now; don't wait for this chat."
     )
+
+
+def _get_clean_image(uploaded_image):
+    """Validate an upload once, and reuse the result until the file changes or is removed."""
+    if not uploaded_image:
+        st.session_state.pop("chat_image", None)
+        return None
+    file_id, image = st.session_state.get("chat_image", (None, None))
+    if file_id != uploaded_image.file_id:
+        st.session_state.pop("chat_image", None)
+        image = process_image_upload(uploaded_image.getvalue())
+        st.session_state.chat_image = (uploaded_image.file_id, image)
+    return image
+
+
+def _render_image_error():
+    """Show a rejected image once, with any message that was held back because of it."""
+    if error := st.session_state.pop("chat_image_error", None):
+        message, unsent_prompt = error
+        st.error(f"❌ {message}")
+        if unsent_prompt:
+            if flags := red_flag(unsent_prompt):
+                _render_emergency_alert(flags)
+            st.caption("Your message was not sent. Copy it to try again:")
+            st.code(unsent_prompt, language=None, wrap_lines=True)
 
 
 def _render_download_summary():
@@ -157,27 +182,32 @@ def render_chat_view():
                 _render_emergency_alert(msg["red_flags"])
 
     _render_stream_error()
+    _render_image_error()
 
     if st.session_state.messages:
         _render_download_summary()
 
     col1, col2, _ = st.columns([0.25, 0.1, 0.7])
 
-    image_data = None
+    image_data = image_error = None
+    uploader_version = st.session_state.get("image_uploader_version", 0)
     with col1:
         with st.popover("📎 Add Image"):
             uploaded_image = st.file_uploader(
                 "Upload image",
                 type=["jpg", "jpeg", "png"],
-                key=f"image_{st.session_state.widget_scope}",
+                key=f"image_{st.session_state.widget_scope}_{uploader_version}",
                 label_visibility="collapsed"
             )
-            if uploaded_image:
-                image_data = Image.open(uploaded_image)
+            try:
+                image_data = _get_clean_image(uploaded_image)
+            except ImageValidationError as exc:
+                image_error = str(exc)
+            if image_data:
                 preview = image_data.copy()
                 preview.thumbnail((400, 400))
                 buffer = BytesIO()
-                preview.convert("RGBA").save(buffer, format="PNG")
+                preview.save(buffer, format="PNG")
                 st.image("data:image/png;base64," + b64encode(buffer.getvalue()).decode(), width=200)
 
     messages = st.session_state.messages
@@ -185,6 +215,12 @@ def render_chat_view():
         retry = bool(messages) and st.button("↺")
 
     prompt = st.chat_input("Describe your symptoms...", key=f"chat_{st.session_state.widget_scope}")
+    if image_error:
+        # Send nothing. A new widget key detaches the file, and the error is shown after the rerun.
+        st.session_state.chat_image_error = (image_error, prompt)
+        st.session_state.image_uploader_version = uploader_version + 1
+        st.rerun()
+
     if retry:
         prompt = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         try:
